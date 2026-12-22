@@ -56,7 +56,7 @@ function Install($setup, $v) {
     for ($i = 0; $i -lt 30; $i++) { $d = AppDir; if ($d -and (Ver $d) -eq $v) { return $d }; Start-Sleep 2 }
     KillAll
   }
-  return (AppDir)
+  return $null  # 3 次都沒裝好就照實說沒裝好，不拿殘留的舊版繼續測（Codex 第三次複查建議）
 }
 function StateFile { Join-Path (Join-Path $env:APPDATA '選品小幫手') '更新狀態.json' }
 function ClearUpdateState { Remove-Item (StateFile) -Force -ErrorAction SilentlyContinue; Remove-Item (Join-Path $env:LOCALAPPDATA 'xuanpin-desktop-updater') -Recurse -Force -ErrorAction SilentlyContinue }
