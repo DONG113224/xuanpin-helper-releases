@@ -43,7 +43,7 @@ foreach ($v in @($Before, $BeforeUpd)) { gh release download "v$v" -R $ReleaseRe
 
 function AppDir { $hit = Get-ChildItem -Path "$env:LOCALAPPDATA\Programs", $env:ProgramFiles, ${env:ProgramFiles(x86)} -Recurse -Filter app.asar -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match '選品小幫手|xuanpin' } | Select-Object -First 1; if ($hit) { $hit.Directory.Parent.FullName } }
 function Ver($dir) { $t = Join-Path $env:RUNNER_TEMP ('v' + [guid]::NewGuid().ToString('N')); node $asarJs extract (Join-Path $dir 'resources\app.asar') $t 2>$null | Out-Null; try { (Get-Content (Join-Path $t 'package.json') -Raw | ConvertFrom-Json).version } catch { $null } }
-function KillAll { Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path -match 'xuanpin|選品小幫手' -and $_.Path -notmatch 'setup' } | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep 2 }
+function KillAll { Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and [IO.Path]::GetFileName($_.Path) -eq '選品小幫手.exe' } | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep 2 }
 function Install($setup, $v) {
   KillAll
   if (-not $setup -or -not (Test-Path $setup)) { Log "找不到安裝檔：$setup"; return $null }
@@ -52,7 +52,8 @@ function Install($setup, $v) {
   for ($i = 0; $i -lt 60; $i++) { $d = AppDir; if ($d -and (Ver $d) -eq $v) { return $d }; Start-Sleep 2 }
   return (AppDir)
 }
-function ClearUpdateState { Get-ChildItem -Path $env:APPDATA -Recurse -Filter '更新狀態.json' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue; Get-ChildItem $env:LOCALAPPDATA -Directory -Filter '*updater*' -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue }
+function StateFile { Join-Path (Join-Path $env:APPDATA '選品小幫手') '更新狀態.json' }
+function ClearUpdateState { Remove-Item (StateFile) -Force -ErrorAction SilentlyContinue; Remove-Item (Join-Path $env:LOCALAPPDATA 'xuanpin-desktop-updater') -Recurse -Force -ErrorAction SilentlyContinue }
 function Launch($dir, $tag) {
   if (-not $dir) { Log "[$tag] 沒有安裝好的程式可以開"; return $null }
   $exe = Get-ChildItem $dir -Filter *.exe | Where-Object { $_.Name -notmatch 'Uninstall|elevate' } | Select-Object -First 1
@@ -61,7 +62,7 @@ function Launch($dir, $tag) {
   return $p
 }
 function WaitExit($p, $sec) { if (-not $p) { return $null }; $sw = [Diagnostics.Stopwatch]::StartNew(); while ($sw.Elapsed.TotalSeconds -lt $sec) { if ($p.HasExited) { return [math]::Round($sw.Elapsed.TotalSeconds, 1) }; Start-Sleep -Milliseconds 250; $p.Refresh() }; return $null }
-function WaitDownloaded($sec) { for ($i = 0; $i -lt $sec / 2; $i++) { $j = Get-ChildItem -Path $env:APPDATA -Recurse -Filter '更新狀態.json' -ErrorAction SilentlyContinue | Select-Object -First 1; if ($j -and (Get-Content $j.FullName -Raw) -match 'downloaded') { return $true }; Start-Sleep 2 }; return $false }
+function WaitDownloaded($sec, $want) { for ($i = 0; $i -lt $sec / 2; $i++) { try { $j = Get-Content (StateFile) -Raw -ErrorAction Stop | ConvertFrom-Json; if ($j.phase -eq 'downloaded' -and (-not $want -or $j.version -eq $want)) { return $true } } catch {}; Start-Sleep 2 }; return $false }
 $hang = $null
 function HangOn { $script:hang = Start-Process node -ArgumentList (Join-Path $PSScriptRoot 'real-run-quit.cjs'), 'hang-server', '9222' -PassThru -WindowStyle Hidden; Start-Sleep 1 }
 function HangOff { if ($script:hang) { Stop-Process -Id $script:hang.Id -Force -ErrorAction SilentlyContinue; $script:hang = $null } }
@@ -102,7 +103,7 @@ function UpdateScenario($side, $setup, $v, $target, [scriptblock]$prepare) {
   & $prepare $dir
   ClearUpdateState; HangOn
   $p = Launch $dir "$side-s3"
-  $dl = WaitDownloaded 180
+  $dl = WaitDownloaded 180 $target
   Shot "$side-s3-downloaded" $p
   if (-not $dl) { Result $side "S3 有新版＋允許沒人按＋按一次 X" $false '3 分鐘內沒下載好新版，測不到'; KillAll; HangOff; return }
   $p.Refresh(); [void][W]::PostMessage($p.MainWindowHandle, 0x10, [IntPtr]::Zero, [IntPtr]::Zero)
@@ -130,7 +131,7 @@ function HangScenario($side, $setup, $v) {
   Start-Sleep 1
   $p = Launch $dir "$side-s6"
   $sw = [Diagnostics.Stopwatch]::StartNew()
-  $ok = WaitDownloaded $HangWait
+  $ok = WaitDownloaded $HangWait $FeedVersion
   $t = [math]::Round($sw.Elapsed.TotalSeconds)
   Shot "$side-s6-end" $p
   Result $side "S6 更新來源卡住 $HangSeconds 秒後恢復：$([math]::Round($HangWait/60)) 分鐘內自己重試把新版下載好" $ok $(if ($ok) { "開程式後約 $t 秒下載好" } else { "等了 $t 秒都沒下載好（一直卡在第一次請求）" })
