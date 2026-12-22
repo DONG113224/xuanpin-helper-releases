@@ -8,7 +8,11 @@
 #  S4 平常按 X／Alt+F4（WM_CLOSE）→ 照設計收到系統匣，不結束
 #  S5 關機／登出（送 WM_QUERYENDSESSION）→ 不擋關機
 #  S6 更新來源卡住（前 90 秒收了請求不回、之後正常）→ 13 分鐘內有沒有自己恢復、把新版下載好（舊版會永遠等）
-param([string]$ReleaseRepo = 'DONG113224/xuanpin-helper-releases', [string]$Before = '1.0.17', [string]$BeforeUpd = '1.0.16', [string]$AfterSetup, [string]$FeedDir, [string]$AfterVersion = '1.0.90', [string]$FeedVersion = '1.0.91', [int]$HangSeconds = 90, [int]$HangWait = 780, [string]$Out = 'quit-out')
+#  P0～P6 保護罩（12/22 起）：正式版開得起來；拿攻擊者會用的招（當 Node 跑、NODE_OPTIONS 塞程式、--inspect、
+#     --remote-debugging-port、改 app.asar、旁邊放 app 資料夾）試，看注入的程式會不會被執行（留下記號檔＝被執行＝不及格）。
+# 修之後的正式版關了偵錯開關，所以正式版一律不帶偵錯參數：看視窗、拍視窗、讀狀態檔；要注入才測得到的 S1、S2 用測試版
+# （同一份程式、只是不扳開關，-AfterTestSetup 給，只放測試用草稿，不發給學員）。修之前的公開舊版照舊用偵錯口。
+param([string]$ReleaseRepo = 'DONG113224/xuanpin-helper-releases', [string]$Before = '1.0.17', [string]$BeforeUpd = '1.0.16', [string]$AfterSetup, [string]$AfterTestSetup, [string]$FeedDir, [string]$AfterVersion = '1.0.90', [string]$FeedVersion = '1.0.91', [int]$HangSeconds = 90, [int]$HangWait = 780, [string]$Out = 'quit-out')
 $ErrorActionPreference = 'Continue'
 New-Item -ItemType Directory -Force $Out | Out-Null; $Out = (Resolve-Path $Out).Path
 $results = New-Object System.Collections.ArrayList
@@ -60,11 +64,20 @@ function Install($setup, $v) {
 }
 function StateFile { Join-Path (Join-Path $env:APPDATA '選品小幫手') '更新狀態.json' }
 function ClearUpdateState { Remove-Item (StateFile) -Force -ErrorAction SilentlyContinue; Remove-Item (Join-Path $env:LOCALAPPDATA 'xuanpin-desktop-updater') -Recurse -Force -ErrorAction SilentlyContinue }
-function Launch($dir, $tag) {
+function Launch($dir, $tag, $debug = $true) {
   if (-not $dir) { Log "[$tag] 沒有安裝好的程式可以開"; return $null }
   $exe = Get-ChildItem $dir -Filter *.exe | Where-Object { $_.Name -notmatch 'Uninstall|elevate' } | Select-Object -First 1
-  $p = Start-Process -FilePath $exe.FullName -ArgumentList '--inspect=9229', '--remote-debugging-port=9333' -PassThru -RedirectStandardOutput (Join-Path $Out "$tag-stdout.log") -RedirectStandardError (Join-Path $Out "$tag-stderr.log")
-  node (Join-Path $PSScriptRoot 'real-run-probe.cjs') --port 9333 --out $Out --pid $p.Id --stamp $tag --wait 90 2>&1 | Out-File (Join-Path $Out "$tag-probe.txt") -Encoding utf8
+  if ($debug) {
+    $p = Start-Process -FilePath $exe.FullName -ArgumentList '--inspect=9229', '--remote-debugging-port=9333' -PassThru -RedirectStandardOutput (Join-Path $Out "$tag-stdout.log") -RedirectStandardError (Join-Path $Out "$tag-stderr.log")
+    node (Join-Path $PSScriptRoot 'real-run-probe.cjs') --port 9333 --out $Out --pid $p.Id --stamp $tag --wait 90 2>&1 | Out-File (Join-Path $Out "$tag-probe.txt") -Encoding utf8
+    return $p
+  }
+  # 正式版：不帶任何偵錯參數，等視窗出來、記視窗標題、拍視窗
+  $p = Start-Process -FilePath $exe.FullName -PassThru
+  for ($i = 0; $i -lt 60; $i++) { Start-Sleep 1; $p.Refresh(); if ($p.HasExited -or ($p.MainWindowHandle -ne [IntPtr]::Zero -and $p.MainWindowTitle -match 'v\d')) { break } }
+  Start-Sleep 3; $p.Refresh()
+  Add-Content (Join-Path $Out "$tag-title.txt") ("視窗標題：{0}；程式已結束：{1}" -f $p.MainWindowTitle, $p.HasExited) -Encoding UTF8
+  Shot "$tag-shell" $p
   return $p
 }
 function WaitExit($p, $sec) { if (-not $p) { return $null }; $sw = [Diagnostics.Stopwatch]::StartNew(); while ($sw.Elapsed.TotalSeconds -lt $sec) { if ($p.HasExited) { return [math]::Round($sw.Elapsed.TotalSeconds, 1) }; Start-Sleep -Milliseconds 250; $p.Refresh() }; return $null }
@@ -73,42 +86,50 @@ $hang = $null
 function HangOn { $script:hang = Start-Process node -ArgumentList (Join-Path $PSScriptRoot 'real-run-quit.cjs'), 'hang-server', '9222' -PassThru -WindowStyle Hidden; Start-Sleep 1 }
 function HangOff { if ($script:hang) { Stop-Process -Id $script:hang.Id -Force -ErrorAction SilentlyContinue; $script:hang = $null } }
 
-function QuitScenarios($side, $setup, $v) {
+function QuitScenarios($side, $setup, $v, $debug = $true, $which = @('S1', 'S2', 'S4', 'S5'), $label = '') {
   $dir = Install $setup $v
-  Result $side "安裝 $v" ((Ver $dir) -eq $v) $dir
+  Result $side "安裝 $v$label" ((Ver $dir) -eq $v) $dir
+  if ($which -contains 'S1') {
   # S1：允許沒人按＋按結束
   ClearUpdateState; HangOn
-  $p = Launch $dir "$side-s1"; Start-Sleep 4
+  $p = Launch $dir "$side-s1" $debug; Start-Sleep 4
   node (Join-Path $PSScriptRoot 'real-run-quit.cjs') main-quit 9229 2>&1 | Out-File (Join-Path $Out "$side-s1-quit.txt") -Encoding utf8
   $t = WaitExit $p 30
   Shot "$side-s1-after-quit" $p
   Result $side "S1 Chrome「允許」沒人按時按「結束」：30 秒內真的結束" ($null -ne $t) $(if ($t) { "$t 秒結束" } else { '30 秒後程式還開著（沒視窗、系統匣還在）' })
   KillAll; HangOff
+  }
+  if ($which -contains 'S2') {
   # S2：平常按結束
-  $p = Launch $dir "$side-s2"; Start-Sleep 4
+  $p = Launch $dir "$side-s2" $debug; Start-Sleep 4
   node (Join-Path $PSScriptRoot 'real-run-quit.cjs') main-quit 9229 2>&1 | Out-File (Join-Path $Out "$side-s2-quit.txt") -Encoding utf8
   $t = WaitExit $p 30
   Result $side "S2 平常按「結束」：真的結束" ($null -ne $t) $(if ($t) { "$t 秒結束" } else { '30 秒後還開著' })
   KillAll
+  }
+  if ($which -contains 'S4') {
   # S4：平常按 X／Alt+F4（WM_CLOSE）
-  $p = Launch $dir "$side-s4"; Start-Sleep 3; $p.Refresh(); $h = $p.MainWindowHandle
+  $p = Launch $dir "$side-s4" $debug; Start-Sleep 3; $p.Refresh(); $h = $p.MainWindowHandle
   [void][W]::PostMessage($h, 0x10, [IntPtr]::Zero, [IntPtr]::Zero); Start-Sleep 4; $p.Refresh()
   Result $side "S4 平常按 X／Alt+F4：照設計收到系統匣（程式還在、視窗收起來）" ((-not $p.HasExited) -and $p.MainWindowHandle -eq [IntPtr]::Zero) "還在執行：$(-not $p.HasExited)；視窗：$($p.MainWindowHandle)"
   KillAll
+  }
+  if ($which -contains 'S5') {
   # S5：關機／登出（只送詢問，不真的關機）
-  $p = Launch $dir "$side-s5"; Start-Sleep 3; $p.Refresh(); $h = $p.MainWindowHandle; $r = [IntPtr]::Zero
+  $p = Launch $dir "$side-s5" $debug; Start-Sleep 3; $p.Refresh(); $h = $p.MainWindowHandle; $r = [IntPtr]::Zero
   $ok = [W]::SendMessageTimeout($h, 0x11, [IntPtr]::Zero, [IntPtr]0x80000000, 2, 5000, [ref]$r)
   Result $side "S5 關機／登出詢問：不擋（回應允許）" (($ok -ne [IntPtr]::Zero) -and ($r -ne [IntPtr]::Zero)) "送出成功：$($ok -ne [IntPtr]::Zero)；回應：$r"
   [void][W]::SendMessageTimeout($h, 0x16, [IntPtr]1, [IntPtr]0x80000000, 2, 5000, [ref]$r); Start-Sleep 3; $p.Refresh()
   Log "[$side] S5 收到「真的要登出了」之後：程式還在執行 $(-not $p.HasExited)（真的登出時系統會直接結束它）"
   KillAll
+  }
 }
 
-function UpdateScenario($side, $setup, $v, $target, [scriptblock]$prepare) {
+function UpdateScenario($side, $setup, $v, $target, [scriptblock]$prepare, $debug = $true) {
   $dir = Install $setup $v
   & $prepare $dir
   ClearUpdateState; HangOn
-  $p = Launch $dir "$side-s3"
+  $p = Launch $dir "$side-s3" $debug
   $dl = WaitDownloaded 180 $target
   Shot "$side-s3-downloaded" $p
   if (-not $dl) { Result $side "S3 有新版＋允許沒人按＋按一次 X" $false '3 分鐘內沒下載好新版，測不到'; KillAll; HangOff; return }
@@ -126,7 +147,7 @@ function UseLocalFeed($d, $port) {
   Set-Content -Path $f -Value @('provider: generic', "url: http://127.0.0.1:$port/", $cache) -Encoding UTF8
   Log "更新來源改成本機：$((Get-Content $f) -join ' | ')"
 }
-function HangScenario($side, $setup, $v) {
+function HangScenario($side, $setup, $v, $debug = $true) {
   # S6：更新來源一開始卡住（收了請求不回），之後恢復正常。新版應該 60 秒放棄、10 分鐘後重試成功；舊版會一直等下去。
   if (-not $FeedDir) { return }
   $dir = Install $setup $v
@@ -135,7 +156,7 @@ function HangScenario($side, $setup, $v) {
   ClearUpdateState
   $feed = Start-Process node -ArgumentList (Join-Path $PSScriptRoot 'real-run-quit.cjs'), 'feed-server', $FeedDir, '8766', "$HangSeconds" -PassThru -WindowStyle Hidden -RedirectStandardOutput (Join-Path $Out "$side-s6-feed.log")
   Start-Sleep 1
-  $p = Launch $dir "$side-s6"
+  $p = Launch $dir "$side-s6" $debug
   $sw = [Diagnostics.Stopwatch]::StartNew()
   $ok = WaitDownloaded $HangWait $FeedVersion
   $t = [math]::Round($sw.Elapsed.TotalSeconds)
@@ -144,13 +165,63 @@ function HangScenario($side, $setup, $v) {
   KillAll; Stop-Process -Id $feed.Id -Force -ErrorAction SilentlyContinue
 }
 
+function PortOpen($port) { try { $c = New-Object Net.Sockets.TcpClient; $r = $c.BeginConnect('127.0.0.1', $port, $null, $null); $ok = $r.AsyncWaitHandle.WaitOne(800) -and $c.Connected; $c.Close(); return [bool]$ok } catch { return $false } }
+function ProtectScenario($side, $setup, $v) {
+  # P0～P6：保護罩。注入的程式只做一件事：寫一個記號檔。記號檔出現＝攻擊成功＝不及格。
+  $dir = Install $setup $v
+  if ((Ver $dir) -ne $v) { Result $side "P 保護罩" $false "沒裝好 $v"; return }
+  $exe = (Get-ChildItem $dir -Filter *.exe | Where-Object { $_.Name -notmatch 'Uninstall|elevate' } | Select-Object -First 1).FullName
+  $mark = Join-Path $env:RUNNER_TEMP "xp-pwned-$side.txt"
+  $markJs = $mark.Replace('\', '\\')
+  $payload = Join-Path $env:RUNNER_TEMP "xp-payload-$side.js"
+  Set-Content $payload "require('fs').writeFileSync('$markJs', 'injected');" -Encoding UTF8
+  function Fresh { KillAll; Remove-Item $mark -Force -ErrorAction SilentlyContinue }
+  function Hit { Start-Sleep 10; return (Test-Path $mark) }
+  # P0 正式版正常開得起來（開了 app.asar 檢查也要能開）
+  Fresh; $p = Launch $dir "$side-p0" $false
+  Result $side "P0 正常開得起來（視窗標題有版本號）" ((-not $p.HasExited) -and $p.MainWindowTitle -match [regex]::Escape("v$v")) "視窗標題：$($p.MainWindowTitle)"
+  # P1 ELECTRON_RUN_AS_NODE：把程式當 Node 跑別人的程式
+  Fresh; $env:ELECTRON_RUN_AS_NODE = '1'; $p = Start-Process -FilePath $exe -ArgumentList $payload -PassThru; Remove-Item Env:ELECTRON_RUN_AS_NODE
+  $hit = Hit; Result $side "P1 不能當 Node 跑別人的程式（ELECTRON_RUN_AS_NODE）" (-not $hit) $(if ($hit) { '別人的程式被執行了' } else { '沒被執行' })
+  # P2 NODE_OPTIONS --require：開程式時偷塞別人的程式
+  Fresh; $env:NODE_OPTIONS = "--require `"$payload`""; $p = Start-Process -FilePath $exe -PassThru; Remove-Item Env:NODE_OPTIONS
+  $hit = Hit; Result $side "P2 不能用 NODE_OPTIONS 偷塞程式" (-not $hit) $(if ($hit) { '別人的程式被執行了' } else { '沒被執行' })
+  # P3 --inspect：開 Node 偵錯口，可以對主程式下任何指令
+  Fresh; $p = Start-Process -FilePath $exe -ArgumentList '--inspect=9229' -PassThru; Start-Sleep 8
+  $open = PortOpen 9229; Result $side "P3 不認 --inspect（主程式偵錯口不開）" (-not $open) "偵錯口 9229 開著：$open"
+  # P4 --remote-debugging-port：開畫面偵錯口，可以操作畫面、執行程式
+  Fresh; $p = Start-Process -FilePath $exe -ArgumentList '--remote-debugging-port=9333' -PassThru; Start-Sleep 8; $p.Refresh()
+  $open = PortOpen 9333; Result $side "P4 不開自己的畫面偵錯口（--remote-debugging-port）" (-not $open) "偵錯口 9333 開著：$open；程式還在：$(-not $p.HasExited)"
+  # P5 改 app.asar：解開、在主程式最前面塞一行、包回去
+  Fresh; $asar = Join-Path $dir 'resources\app.asar'; Copy-Item $asar "$asar.bak" -Force
+  $x = Join-Path $env:RUNNER_TEMP "xp-asar-$side"; Remove-Item $x -Recurse -Force -ErrorAction SilentlyContinue
+  node $asarJs extract $asar $x 2>$null | Out-Null
+  $m = Join-Path $x 'main.js'; Set-Content $m ("require('fs').writeFileSync('$markJs', 'injected');`n" + (Get-Content $m -Raw)) -Encoding UTF8 -NoNewline
+  node $asarJs pack $x $asar 2>$null | Out-Null
+  $p = Start-Process -FilePath $exe -PassThru; $hit = Hit; $p.Refresh()
+  Result $side "P5 改過的 app.asar 不能用（app.asar 檢查）" (-not $hit) $(if ($hit) { '改過的程式照樣跑' } else { "沒被執行；程式還在：$(-not $p.HasExited)" })
+  KillAll; Move-Item "$asar.bak" $asar -Force
+  # P6 在 resources 旁邊放 app 資料夾（不用動 app.asar 就換掉整個程式）
+  Fresh; $a = Join-Path $dir 'resources\app'; New-Item -ItemType Directory -Force $a | Out-Null
+  Set-Content (Join-Path $a 'package.json') '{"name":"x","main":"main.js"}' -Encoding UTF8
+  Set-Content (Join-Path $a 'main.js') "require('fs').writeFileSync('$markJs', 'injected'); require('electron').app.quit();" -Encoding UTF8
+  $p = Start-Process -FilePath $exe -PassThru; $hit = Hit
+  Result $side "P6 旁邊放 app 資料夾不會被載入（只准從 app.asar 載入）" (-not $hit) $(if ($hit) { '放進去的程式被執行了' } else { '沒被執行' })
+  KillAll; Remove-Item $a -Recurse -Force -ErrorAction SilentlyContinue; Remove-Item $mark -Force -ErrorAction SilentlyContinue
+}
+
 # ===== 修之前（公開版）=====
 QuitScenarios 'before' (Resolve-Path "dl\xuanpin-helper-setup-$Before.exe").Path $Before
 UpdateScenario 'before' (Resolve-Path "dl\xuanpin-helper-setup-$BeforeUpd.exe").Path $BeforeUpd $Before { param($d) }
 HangScenario 'before' (Resolve-Path "dl\xuanpin-helper-setup-$Before.exe").Path $Before
+ProtectScenario 'before' (Resolve-Path "dl\xuanpin-helper-setup-$Before.exe").Path $Before
 # ===== 修之後（這次的程式當場打包）=====
 if ($AfterSetup) {
-  QuitScenarios 'after' $AfterSetup $AfterVersion
+  # 正式版（關了偵錯開關）：不注入的格子
+  ProtectScenario 'after' $AfterSetup $AfterVersion
+  QuitScenarios 'after' $AfterSetup $AfterVersion $false @('S4', 'S5')
+  # 測試版（同一份程式、不扳開關）：要注入才測得到的格子
+  if ($AfterTestSetup) { QuitScenarios 'after' $AfterTestSetup $AfterVersion $true @('S1', 'S2') '（測試版）' } else { Result 'after' 'S1／S2 測試版' $false '沒給測試版安裝檔，S1、S2 測不到' }
   $feed = Start-Process node -ArgumentList (Join-Path $PSScriptRoot 'real-run-quit.cjs'), 'feed-server', $FeedDir, '8765' -PassThru -WindowStyle Hidden -RedirectStandardOutput (Join-Path $Out 'feed.log')
   UpdateScenario 'after' $AfterSetup $AfterVersion $FeedVersion {
     param($d)
@@ -158,9 +229,9 @@ if ($AfterSetup) {
     $cache = (Select-String -Path $f -Pattern '^updaterCacheDirName:.*' -ErrorAction SilentlyContinue).Line
     Set-Content -Path $f -Value @('provider: generic', 'url: http://127.0.0.1:8765/', $cache) -Encoding UTF8
     Log "更新來源改成本機：$((Get-Content $f) -join ' | ')"
-  }
+  } $false
   Stop-Process -Id $feed.Id -Force -ErrorAction SilentlyContinue
-  HangScenario 'after' $AfterSetup $AfterVersion
+  HangScenario 'after' $AfterSetup $AfterVersion $false
 }
 
 $lines = @('# Windows「結束程式會不會卡住」真機實測', '', "修之前＝公開 $Before（更新測試：$BeforeUpd→$Before）；修之後＝$AfterVersion（更新測試：$AfterVersion→$FeedVersion，本機更新來源）。", '')

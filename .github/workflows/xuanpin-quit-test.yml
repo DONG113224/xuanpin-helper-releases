@@ -1,4 +1,4 @@
-name: 選品小幫手：結束程式與自動更新會不會卡住（Windows 實測，手動）
+name: 選品小幫手：結束程式、自動更新、保護罩（Windows 實測，手動）
 # 在 GitHub 的 Windows 雲端電腦上比對「修之前（本倉庫公開的舊版）」和「修之後（草稿 release 裡、還沒公開的新版）」：
 # 結束程式、有新版時按 X、關機登出、更新來源卡住後能不能自己恢復。
 # 規矩：只能手動按（workflow_dispatch），fork 與 PR 都觸發不了；本倉庫只放測試步驟，不放程式原始碼、不從私有倉庫拿東西；
@@ -55,6 +55,9 @@ jobs:
           mkdir -p dl-after feed
           gh release download "$AFTER_TAG" -R "$GITHUB_REPOSITORY" -D dl-after -p "xuanpin-helper-setup-$AFTER_VERSION.exe"
           gh release download "$FEED_TAG" -R "$GITHUB_REPOSITORY" -D feed -p "xuanpin-helper-setup-$FEED_VERSION.exe*" -p "q${FEED_VERSION##*.}-latest.yml"
+          # 測試版（同一份程式、不扳保護開關）只放在測試用草稿，給要注入才測得到的格子用
+          mkdir -p dl-test
+          gh release download "$FEED_TAG" -R "$GITHUB_REPOSITORY" -D dl-test -p "xuanpin-helper-setup-$AFTER_VERSION-test.exe" || echo "沒有測試版"
           mv "feed/q${FEED_VERSION##*.}-latest.yml" feed/latest.yml
           ls -la dl-after feed
       - name: 修之前／修之後對照
@@ -64,7 +67,7 @@ jobs:
           BEFORE_UPD: ${{ inputs.before_update_from }}
           AFTER_VERSION: ${{ inputs.after_version }}
           FEED_VERSION: ${{ inputs.feed_version }}
-        run: ./tests/xuanpin/real-run-quit-windows.ps1 -ReleaseRepo $env:GITHUB_REPOSITORY -Before $env:BEFORE -BeforeUpd $env:BEFORE_UPD -AfterVersion $env:AFTER_VERSION -FeedVersion $env:FEED_VERSION -AfterSetup (Resolve-Path "dl-after/xuanpin-helper-setup-$env:AFTER_VERSION.exe").Path -FeedDir (Resolve-Path feed).Path -Out quit-out
+        run: ./tests/xuanpin/real-run-quit-windows.ps1 -ReleaseRepo $env:GITHUB_REPOSITORY -Before $env:BEFORE -BeforeUpd $env:BEFORE_UPD -AfterVersion $env:AFTER_VERSION -FeedVersion $env:FEED_VERSION -AfterSetup (Resolve-Path "dl-after/xuanpin-helper-setup-$env:AFTER_VERSION.exe").Path -AfterTestSetup $(if (Test-Path "dl-test/xuanpin-helper-setup-$env:AFTER_VERSION-test.exe") { (Resolve-Path "dl-test/xuanpin-helper-setup-$env:AFTER_VERSION-test.exe").Path } else { '' }) -FeedDir (Resolve-Path feed).Path -Out quit-out
       - uses: actions/upload-artifact@v4
         if: always()
         with:
