@@ -41,15 +41,20 @@ if (-not (Test-Path $asarJs)) { npm install --prefix $env:RUNNER_TEMP @electron/
 New-Item -ItemType Directory -Force dl | Out-Null
 foreach ($v in @($Before, $BeforeUpd)) { gh release download "v$v" -R $ReleaseRepo -p "xuanpin-helper-setup-$v.exe" -D dl --clobber 2>&1 | Out-Null }
 
-function AppDir { $hit = Get-ChildItem -Path "$env:LOCALAPPDATA\Programs", $env:ProgramFiles, ${env:ProgramFiles(x86)} -Recurse -Filter app.asar -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match '選品小幫手|xuanpin' } | Select-Object -First 1; if ($hit) { $hit.Directory.Parent.FullName } }
-function Ver($dir) { $t = Join-Path $env:RUNNER_TEMP ('v' + [guid]::NewGuid().ToString('N')); node $asarJs extract (Join-Path $dir 'resources\app.asar') $t 2>$null | Out-Null; try { (Get-Content (Join-Path $t 'package.json') -Raw | ConvertFrom-Json).version } catch { $null } }
+# 只看固定位置（裝在「使用者程式」或 Program Files 底下一層），不要整個資料夾往下翻（12/22 翻了 23 分鐘）
+function AppDir { foreach ($root in @("$env:LOCALAPPDATA\Programs", $env:ProgramFiles, ${env:ProgramFiles(x86)})) { if (-not $root) { continue }; $hit = Get-ChildItem -Path (Join-Path $root '*\resources\app.asar') -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match '選品小幫手|xuanpin' } | Select-Object -First 1; if ($hit) { return $hit.Directory.Parent.FullName } } }
+function Ver($dir) { if (-not $dir) { return $null }; $t = Join-Path $env:RUNNER_TEMP ('v' + [guid]::NewGuid().ToString('N')); node $asarJs extract (Join-Path $dir 'resources\app.asar') $t 2>$null | Out-Null; try { (Get-Content (Join-Path $t 'package.json') -Raw | ConvertFrom-Json).version } catch { $null } }
 function KillAll { Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and [IO.Path]::GetFileName($_.Path) -eq '選品小幫手.exe' } | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep 2 }
 function Install($setup, $v) {
   KillAll
   if (-not $setup -or -not (Test-Path $setup)) { Log "找不到安裝檔：$setup"; return $null }
-  $ip = Start-Process -FilePath $setup -ArgumentList '/S' -Wait -PassThru
-  Log "安裝 $v 結束代碼：$($ip.ExitCode)；安裝檔大小：$((Get-Item $setup).Length)"
-  for ($i = 0; $i -lt 60; $i++) { $d = AppDir; if ($d -and (Ver $d) -eq $v) { return $d }; Start-Sleep 2 }
+  # 雲端 Windows 偶爾安裝檔本身會當掉（12/22 官方 1.0.17 出現結束代碼 -1073741819），沒裝好就再裝，最多 3 次
+  for ($try = 1; $try -le 3; $try++) {
+    $ip = Start-Process -FilePath $setup -ArgumentList '/S' -Wait -PassThru
+    Log "安裝 $v 第 $try 次，結束代碼：$($ip.ExitCode)；安裝檔大小：$((Get-Item $setup).Length)"
+    for ($i = 0; $i -lt 30; $i++) { $d = AppDir; if ($d -and (Ver $d) -eq $v) { return $d }; Start-Sleep 2 }
+    KillAll
+  }
   return (AppDir)
 }
 function StateFile { Join-Path (Join-Path $env:APPDATA '選品小幫手') '更新狀態.json' }
