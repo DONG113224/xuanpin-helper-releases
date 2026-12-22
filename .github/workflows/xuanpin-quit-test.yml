@@ -1,14 +1,24 @@
-name: 選品小幫手：結束程式會不會卡住（Windows 實測，手動）
-# 在 GitHub 的 Windows 雲端電腦上比對「修之前（本倉庫公開的舊版）」和「修之後（草稿 release 裡、不公開的測試版）」結束程式的行為。
+name: 選品小幫手：結束程式與自動更新會不會卡住（Windows 實測，手動）
+# 在 GitHub 的 Windows 雲端電腦上比對「修之前（本倉庫公開的舊版）」和「修之後（草稿 release 裡、還沒公開的新版）」：
+# 結束程式、有新版時按 X、關機登出、更新來源卡住後能不能自己恢復。
 # 規矩：只能手動按（workflow_dispatch），fork 與 PR 都觸發不了；本倉庫只放測試步驟，不放程式原始碼、不從私有倉庫拿東西；
 # 不碰任何真的 Chrome、不連蝦皮／1688；不印 token；截圖只拍程式視窗；測試版安裝檔留在草稿、絕不轉成公開版。
 on:
   workflow_dispatch:
     inputs:
-      draft_tag:
-        description: 測試版所在的草稿 release 標籤名
+      after_tag:
+        description: 要測的新版所在的草稿 release 標籤
         required: true
+        default: v1.0.18
+      after_version:
+        description: 要測的新版版本號
+        default: '1.0.18'
+      feed_tag:
+        description: 更新測試用「更新的測試版」所在的草稿 release 標籤
         default: xuanpin-quit-test-1222
+      feed_version:
+        description: 更新測試用的測試版版本號
+        default: '1.0.99'
       before:
         description: 修之前的公開版
         default: '1.0.17'
@@ -24,7 +34,7 @@ concurrency:
 jobs:
   windows:
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
@@ -34,22 +44,27 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - name: 從草稿 release 拿測試版安裝檔（不公開）
+      - name: 從草稿 release 拿新版與測試版安裝檔（不公開）
         shell: bash
         env:
-          DRAFT_TAG: ${{ inputs.draft_tag }}
+          AFTER_TAG: ${{ inputs.after_tag }}
+          AFTER_VERSION: ${{ inputs.after_version }}
+          FEED_TAG: ${{ inputs.feed_tag }}
+          FEED_VERSION: ${{ inputs.feed_version }}
         run: |
           mkdir -p dl-after feed
-          gh release download "$DRAFT_TAG" -R "$GITHUB_REPOSITORY" -D dl-after
-          cp dl-after/xuanpin-helper-setup-1.0.91.exe dl-after/xuanpin-helper-setup-1.0.91.exe.blockmap feed/
-          cp dl-after/q91-latest.yml feed/latest.yml
+          gh release download "$AFTER_TAG" -R "$GITHUB_REPOSITORY" -D dl-after -p "xuanpin-helper-setup-$AFTER_VERSION.exe"
+          gh release download "$FEED_TAG" -R "$GITHUB_REPOSITORY" -D feed -p "xuanpin-helper-setup-$FEED_VERSION.exe*" -p "q${FEED_VERSION##*.}-latest.yml"
+          mv "feed/q${FEED_VERSION##*.}-latest.yml" feed/latest.yml
           ls -la dl-after feed
       - name: 修之前／修之後對照
         shell: pwsh
         env:
           BEFORE: ${{ inputs.before }}
           BEFORE_UPD: ${{ inputs.before_update_from }}
-        run: ./tests/xuanpin/real-run-quit-windows.ps1 -Before $env:BEFORE -BeforeUpd $env:BEFORE_UPD -AfterSetup (Resolve-Path dl-after/xuanpin-helper-setup-1.0.90.exe).Path -FeedDir (Resolve-Path feed).Path -Out quit-out
+          AFTER_VERSION: ${{ inputs.after_version }}
+          FEED_VERSION: ${{ inputs.feed_version }}
+        run: ./tests/xuanpin/real-run-quit-windows.ps1 -ReleaseRepo $env:GITHUB_REPOSITORY -Before $env:BEFORE -BeforeUpd $env:BEFORE_UPD -AfterVersion $env:AFTER_VERSION -FeedVersion $env:FEED_VERSION -AfterSetup (Resolve-Path "dl-after/xuanpin-helper-setup-$env:AFTER_VERSION.exe").Path -FeedDir (Resolve-Path feed).Path -Out quit-out
       - uses: actions/upload-artifact@v4
         if: always()
         with:

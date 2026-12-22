@@ -1,13 +1,14 @@
 # 真機實測「結束程式會不會卡住」（Windows 雲端電腦；沒有東東的 Chrome、不連蝦皮／1688）。
-# 修之前＝本倉庫公開的舊版；修之後＝草稿 release（不公開）裡的測試版 1.0.90（更新測試用本機更新來源升到 1.0.91）。
-# 公開倉庫版：只拍程式視窗、不拍整個桌面；不印任何 token。
+# 修之前＝公開下載倉庫的舊版；修之後＝要測的新版安裝檔（更新測試用本機更新來源升到更新的測試版）。
+# 這份檔案私有倉庫與公開下載倉庫（tests/xuanpin/）共用：只拍程式視窗、不拍整個桌面；不印任何 token。
 # 情境：
 #  S1 Chrome 跳的「允許」沒人按（用假連線口模擬），按「結束」（系統匣／選單／Ctrl+Q 都是同一個 app.quit）→ 幾秒內有沒有真的結束
 #  S2 平常按「結束」（沒卡）→ 有沒有真的結束
 #  S3 有新版已下載好、Chrome「允許」沒人按，按一次 X → 有沒有真的結束、更新有沒有裝上
 #  S4 平常按 X／Alt+F4（WM_CLOSE）→ 照設計收到系統匣，不結束
 #  S5 關機／登出（送 WM_QUERYENDSESSION）→ 不擋關機
-param([string]$Before = '1.0.17', [string]$BeforeUpd = '1.0.16', [string]$AfterSetup, [string]$FeedDir, [string]$AfterVersion = '1.0.90', [string]$FeedVersion = '1.0.91', [string]$Out = 'quit-out')
+#  S6 更新來源卡住（前 90 秒收了請求不回、之後正常）→ 13 分鐘內有沒有自己恢復、把新版下載好（舊版會永遠等）
+param([string]$ReleaseRepo = 'DONG113224/xuanpin-helper-releases', [string]$Before = '1.0.17', [string]$BeforeUpd = '1.0.16', [string]$AfterSetup, [string]$FeedDir, [string]$AfterVersion = '1.0.90', [string]$FeedVersion = '1.0.91', [int]$HangSeconds = 90, [int]$HangWait = 780, [string]$Out = 'quit-out')
 $ErrorActionPreference = 'Continue'
 New-Item -ItemType Directory -Force $Out | Out-Null; $Out = (Resolve-Path $Out).Path
 $results = New-Object System.Collections.ArrayList
@@ -38,7 +39,7 @@ function Shot($name, $p) {
 $asarJs = Join-Path $env:RUNNER_TEMP 'node_modules\@electron\asar\bin\asar.js'
 if (-not (Test-Path $asarJs)) { npm install --prefix $env:RUNNER_TEMP @electron/asar@3.4.1 --no-audit --no-fund 2>&1 | Out-Null }
 New-Item -ItemType Directory -Force dl | Out-Null
-foreach ($v in @($Before, $BeforeUpd)) { gh release download "v$v" -R $env:GITHUB_REPOSITORY -p "xuanpin-helper-setup-$v.exe" -D dl --clobber 2>&1 | Out-Null }
+foreach ($v in @($Before, $BeforeUpd)) { gh release download "v$v" -R $ReleaseRepo -p "xuanpin-helper-setup-$v.exe" -D dl --clobber 2>&1 | Out-Null }
 
 function AppDir { $hit = Get-ChildItem -Path "$env:LOCALAPPDATA\Programs", $env:ProgramFiles, ${env:ProgramFiles(x86)} -Recurse -Filter app.asar -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match '選品小幫手|xuanpin' } | Select-Object -First 1; if ($hit) { $hit.Directory.Parent.FullName } }
 function Ver($dir) { $t = Join-Path $env:RUNNER_TEMP ('v' + [guid]::NewGuid().ToString('N')); node $asarJs extract (Join-Path $dir 'resources\app.asar') $t 2>$null | Out-Null; try { (Get-Content (Join-Path $t 'package.json') -Raw | ConvertFrom-Json).version } catch { $null } }
@@ -56,13 +57,13 @@ function Launch($dir, $tag) {
   if (-not $dir) { Log "[$tag] 沒有安裝好的程式可以開"; return $null }
   $exe = Get-ChildItem $dir -Filter *.exe | Where-Object { $_.Name -notmatch 'Uninstall|elevate' } | Select-Object -First 1
   $p = Start-Process -FilePath $exe.FullName -ArgumentList '--inspect=9229', '--remote-debugging-port=9333' -PassThru -RedirectStandardOutput (Join-Path $Out "$tag-stdout.log") -RedirectStandardError (Join-Path $Out "$tag-stderr.log")
-  node tests\xuanpin\real-run-probe.cjs --port 9333 --out $Out --pid $p.Id --stamp $tag --wait 90 2>&1 | Out-File (Join-Path $Out "$tag-probe.txt") -Encoding utf8
+  node (Join-Path $PSScriptRoot 'real-run-probe.cjs') --port 9333 --out $Out --pid $p.Id --stamp $tag --wait 90 2>&1 | Out-File (Join-Path $Out "$tag-probe.txt") -Encoding utf8
   return $p
 }
 function WaitExit($p, $sec) { if (-not $p) { return $null }; $sw = [Diagnostics.Stopwatch]::StartNew(); while ($sw.Elapsed.TotalSeconds -lt $sec) { if ($p.HasExited) { return [math]::Round($sw.Elapsed.TotalSeconds, 1) }; Start-Sleep -Milliseconds 250; $p.Refresh() }; return $null }
 function WaitDownloaded($sec) { for ($i = 0; $i -lt $sec / 2; $i++) { $j = Get-ChildItem -Path $env:APPDATA -Recurse -Filter '更新狀態.json' -ErrorAction SilentlyContinue | Select-Object -First 1; if ($j -and (Get-Content $j.FullName -Raw) -match 'downloaded') { return $true }; Start-Sleep 2 }; return $false }
 $hang = $null
-function HangOn { $script:hang = Start-Process node -ArgumentList 'tests\xuanpin\real-run-quit.cjs', 'hang-server', '9222' -PassThru -WindowStyle Hidden; Start-Sleep 1 }
+function HangOn { $script:hang = Start-Process node -ArgumentList (Join-Path $PSScriptRoot 'real-run-quit.cjs'), 'hang-server', '9222' -PassThru -WindowStyle Hidden; Start-Sleep 1 }
 function HangOff { if ($script:hang) { Stop-Process -Id $script:hang.Id -Force -ErrorAction SilentlyContinue; $script:hang = $null } }
 
 function QuitScenarios($side, $setup, $v) {
@@ -71,14 +72,14 @@ function QuitScenarios($side, $setup, $v) {
   # S1：允許沒人按＋按結束
   ClearUpdateState; HangOn
   $p = Launch $dir "$side-s1"; Start-Sleep 4
-  node tests\xuanpin\real-run-quit.cjs main-quit 9229 2>&1 | Out-File (Join-Path $Out "$side-s1-quit.txt") -Encoding utf8
+  node (Join-Path $PSScriptRoot 'real-run-quit.cjs') main-quit 9229 2>&1 | Out-File (Join-Path $Out "$side-s1-quit.txt") -Encoding utf8
   $t = WaitExit $p 30
   Shot "$side-s1-after-quit" $p
   Result $side "S1 Chrome「允許」沒人按時按「結束」：30 秒內真的結束" ($null -ne $t) $(if ($t) { "$t 秒結束" } else { '30 秒後程式還開著（沒視窗、系統匣還在）' })
   KillAll; HangOff
   # S2：平常按結束
   $p = Launch $dir "$side-s2"; Start-Sleep 4
-  node tests\xuanpin\real-run-quit.cjs main-quit 9229 2>&1 | Out-File (Join-Path $Out "$side-s2-quit.txt") -Encoding utf8
+  node (Join-Path $PSScriptRoot 'real-run-quit.cjs') main-quit 9229 2>&1 | Out-File (Join-Path $Out "$side-s2-quit.txt") -Encoding utf8
   $t = WaitExit $p 30
   Result $side "S2 平常按「結束」：真的結束" ($null -ne $t) $(if ($t) { "$t 秒結束" } else { '30 秒後還開著' })
   KillAll
@@ -112,13 +113,38 @@ function UpdateScenario($side, $setup, $v, $target, [scriptblock]$prepare) {
   KillAll; HangOff
 }
 
+function UseLocalFeed($d, $port) {
+  $f = Join-Path $d 'resources\app-update.yml'
+  $cache = (Select-String -Path $f -Pattern '^updaterCacheDirName:.*' -ErrorAction SilentlyContinue).Line
+  Set-Content -Path $f -Value @('provider: generic', "url: http://127.0.0.1:$port/", $cache) -Encoding UTF8
+  Log "更新來源改成本機：$((Get-Content $f) -join ' | ')"
+}
+function HangScenario($side, $setup, $v) {
+  # S6：更新來源一開始卡住（收了請求不回），之後恢復正常。新版應該 60 秒放棄、10 分鐘後重試成功；舊版會一直等下去。
+  if (-not $FeedDir) { return }
+  $dir = Install $setup $v
+  if ((Ver $dir) -ne $v) { Result $side "S6 更新來源卡住 $HangSeconds 秒後恢復：自己重試把新版下載好" $false "沒裝好 $v"; return }
+  UseLocalFeed $dir 8766
+  ClearUpdateState
+  $feed = Start-Process node -ArgumentList (Join-Path $PSScriptRoot 'real-run-quit.cjs'), 'feed-server', $FeedDir, '8766', "$HangSeconds" -PassThru -WindowStyle Hidden -RedirectStandardOutput (Join-Path $Out "$side-s6-feed.log")
+  Start-Sleep 1
+  $p = Launch $dir "$side-s6"
+  $sw = [Diagnostics.Stopwatch]::StartNew()
+  $ok = WaitDownloaded $HangWait
+  $t = [math]::Round($sw.Elapsed.TotalSeconds)
+  Shot "$side-s6-end" $p
+  Result $side "S6 更新來源卡住 $HangSeconds 秒後恢復：$([math]::Round($HangWait/60)) 分鐘內自己重試把新版下載好" $ok $(if ($ok) { "開程式後約 $t 秒下載好" } else { "等了 $t 秒都沒下載好（一直卡在第一次請求）" })
+  KillAll; Stop-Process -Id $feed.Id -Force -ErrorAction SilentlyContinue
+}
+
 # ===== 修之前（公開版）=====
 QuitScenarios 'before' (Resolve-Path "dl\xuanpin-helper-setup-$Before.exe").Path $Before
 UpdateScenario 'before' (Resolve-Path "dl\xuanpin-helper-setup-$BeforeUpd.exe").Path $BeforeUpd $Before { param($d) }
+HangScenario 'before' (Resolve-Path "dl\xuanpin-helper-setup-$Before.exe").Path $Before
 # ===== 修之後（這次的程式當場打包）=====
 if ($AfterSetup) {
   QuitScenarios 'after' $AfterSetup $AfterVersion
-  $feed = Start-Process node -ArgumentList 'tests\xuanpin\real-run-quit.cjs', 'feed-server', $FeedDir, '8765' -PassThru -WindowStyle Hidden -RedirectStandardOutput (Join-Path $Out 'feed.log')
+  $feed = Start-Process node -ArgumentList (Join-Path $PSScriptRoot 'real-run-quit.cjs'), 'feed-server', $FeedDir, '8765' -PassThru -WindowStyle Hidden -RedirectStandardOutput (Join-Path $Out 'feed.log')
   UpdateScenario 'after' $AfterSetup $AfterVersion $FeedVersion {
     param($d)
     $f = Join-Path $d 'resources\app-update.yml'
@@ -127,9 +153,10 @@ if ($AfterSetup) {
     Log "更新來源改成本機：$((Get-Content $f) -join ' | ')"
   }
   Stop-Process -Id $feed.Id -Force -ErrorAction SilentlyContinue
+  HangScenario 'after' $AfterSetup $AfterVersion
 }
 
-$lines = @('# Windows「結束程式會不會卡住」真機實測', '', "修之前＝公開 $Before（更新測試：$BeforeUpd→$Before）；修之後＝草稿 release 裡的測試版 $AfterVersion（更新測試：$AfterVersion→$FeedVersion，本機更新來源）。", '')
+$lines = @('# Windows「結束程式會不會卡住」真機實測', '', "修之前＝公開 $Before（更新測試：$BeforeUpd→$Before）；修之後＝$AfterVersion（更新測試：$AfterVersion→$FeedVersion，本機更新來源）。", '')
 foreach ($side in 'before', 'after') { $lines += "## $(if ($side -eq 'before') { '修之前' } else { '修之後' })"; foreach ($r in $results | Where-Object side -eq $side) { $lines += ("- {0} **{1}**：{2}" -f ($(if ($r.ok) { '✅' } else { '❌' }), $r.name, $r.detail)) }; $lines += '' }
 Set-Content -Path (Join-Path $Out 'summary.md') -Value $lines -Encoding UTF8
 $results | ConvertTo-Json | Set-Content (Join-Path $Out 'results.json') -Encoding UTF8

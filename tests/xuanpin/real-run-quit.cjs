@@ -1,7 +1,8 @@
 'use strict';
 // 真機實測「結束程式」用的小工具（只在雲端電腦跑，不碰任何真的 Chrome、不連蝦皮／1688）。
 //   hang-server <port>        假裝是「Chrome 跳了允許、但沒人按」：接受連線但永遠不回應（小幫手會一直等）
-//   feed-server <dir> <port>  本機更新來源：把資料夾裡的 latest.yml＋安裝檔當成更新伺服器
+//   feed-server <dir> <port> [卡住秒數]  本機更新來源：把資料夾裡的 latest.yml＋安裝檔當成更新伺服器；
+//                            給了卡住秒數就模擬「網路卡住」：開頭那幾秒收到的請求一律收下、永遠不回（之後的請求正常回）
 //   main-quit <inspectPort>   用程式主行程的偵錯口呼叫 app.quit()（跟按系統匣／選單「結束」同一個呼叫）
 const net = require('node:net');
 const http = require('node:http');
@@ -13,8 +14,9 @@ if (cmd === 'hang-server') {
   const keep = [];
   net.createServer(sock => { keep.push(sock); sock.on('error', () => {}); }).listen(Number(a), '127.0.0.1', () => console.log('hang-server 在 ' + a));
 } else if (cmd === 'feed-server') {
-  const root = path.resolve(a);
+  const root = path.resolve(a), hangMs = Number(process.argv[5] || 0) * 1000, born = Date.now(), held = [];
   http.createServer((req, res) => {
+    if (Date.now() - born < hangMs) { console.log('feed 卡住不回 ' + req.method + ' ' + req.url); held.push(res); return; }
     const file = path.join(root, decodeURIComponent(new URL(req.url, 'http://x').pathname).replace(/^\/+/, ''));
     if (!file.startsWith(root) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) { res.writeHead(404); res.end(); return; }
     console.log('feed ' + req.method + ' ' + req.url);
