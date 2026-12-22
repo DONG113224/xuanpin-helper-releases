@@ -1,0 +1,58 @@
+name: 選品小幫手：結束程式會不會卡住（Windows 實測，手動）
+# 在 GitHub 的 Windows 雲端電腦上比對「修之前（本倉庫公開的舊版）」和「修之後（草稿 release 裡、不公開的測試版）」結束程式的行為。
+# 規矩：只能手動按（workflow_dispatch），fork 與 PR 都觸發不了；本倉庫只放測試步驟，不放程式原始碼、不從私有倉庫拿東西；
+# 不碰任何真的 Chrome、不連蝦皮／1688；不印 token；截圖只拍程式視窗；測試版安裝檔留在草稿、絕不轉成公開版。
+on:
+  workflow_dispatch:
+    inputs:
+      draft_tag:
+        description: 測試版所在的草稿 release 標籤名
+        required: true
+        default: xuanpin-quit-test-1222
+      before:
+        description: 修之前的公開版
+        default: '1.0.17'
+      before_update_from:
+        description: 修之前的更新測試從哪一版升上去
+        default: '1.0.16'
+# 草稿 release 只有「可寫入」的權限看得到（唯讀看不到草稿），所以 contents 給 write；其他一律不給。
+permissions:
+  contents: write
+concurrency:
+  group: xuanpin-quit-test
+  cancel-in-progress: false
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: 從草稿 release 拿測試版安裝檔（不公開）
+        shell: bash
+        env:
+          DRAFT_TAG: ${{ inputs.draft_tag }}
+        run: |
+          mkdir -p dl-after feed
+          gh release download "$DRAFT_TAG" -R "$GITHUB_REPOSITORY" -D dl-after
+          cp dl-after/xuanpin-helper-setup-1.0.91.exe dl-after/xuanpin-helper-setup-1.0.91.exe.blockmap feed/
+          cp dl-after/q91-latest.yml feed/latest.yml
+          ls -la dl-after feed
+      - name: 修之前／修之後對照
+        shell: pwsh
+        env:
+          BEFORE: ${{ inputs.before }}
+          BEFORE_UPD: ${{ inputs.before_update_from }}
+        run: ./tests/xuanpin/real-run-quit-windows.ps1 -Before $env:BEFORE -BeforeUpd $env:BEFORE_UPD -AfterSetup (Resolve-Path dl-after/xuanpin-helper-setup-1.0.90.exe).Path -FeedDir (Resolve-Path feed).Path -Out quit-out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: xuanpin-quit-test-windows
+          path: quit-out
+          if-no-files-found: warn
