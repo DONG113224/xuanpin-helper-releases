@@ -44,7 +44,8 @@ foreach ($v in @($Before, $BeforeUpd)) { gh release download "v$v" -R $ReleaseRe
 # 只看固定位置（裝在「使用者程式」或 Program Files 底下一層），不要整個資料夾往下翻（12/22 翻了 23 分鐘）
 function AppDir { foreach ($root in @("$env:LOCALAPPDATA\Programs", $env:ProgramFiles, ${env:ProgramFiles(x86)})) { if (-not $root) { continue }; $hit = Get-ChildItem -Path (Join-Path $root '*\resources\app.asar') -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match '選品小幫手|xuanpin' } | Select-Object -First 1; if ($hit) { return $hit.Directory.Parent.FullName } } }
 function Ver($dir) { if (-not $dir) { return $null }; $t = Join-Path $env:RUNNER_TEMP ('v' + [guid]::NewGuid().ToString('N')); node $asarJs extract (Join-Path $dir 'resources\app.asar') $t 2>$null | Out-Null; try { (Get-Content (Join-Path $t 'package.json') -Raw | ConvertFrom-Json).version } catch { $null } }
-function KillAll { Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and [IO.Path]::GetFileName($_.Path) -eq '選品小幫手.exe' } | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep 2 }
+# 只關裝在安裝位置（使用者程式／Program Files）底下的選品小幫手；更新後程式會自己重開（不是這支腳本開的），所以用安裝位置認、不只認程式編號
+function KillAll { $roots = @("$env:LOCALAPPDATA\Programs\", "$env:ProgramFiles\", "${env:ProgramFiles(x86)}\") | Where-Object { $_ -ne '\' }; Get-Process -ErrorAction SilentlyContinue | Where-Object { $p = $_.Path; $p -and [IO.Path]::GetFileName($p) -eq '選品小幫手.exe' -and ($roots | Where-Object { $p.StartsWith($_, [StringComparison]::OrdinalIgnoreCase) }) } | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep 2 }
 function Install($setup, $v) {
   KillAll
   if (-not $setup -or -not (Test-Path $setup)) { Log "找不到安裝檔：$setup"; return $null }
