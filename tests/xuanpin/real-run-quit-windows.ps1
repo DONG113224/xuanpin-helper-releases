@@ -8,6 +8,8 @@
 #  S4 平常按 X／Alt+F4（WM_CLOSE）→ 照設計收到系統匣，不結束
 #  S5 關機／登出（送 WM_QUERYENDSESSION）→ 不擋關機
 #  S6 更新來源卡住（前 90 秒收了請求不回、之後正常）→ 13 分鐘內有沒有自己恢復、把新版下載好（舊版會永遠等）
+#  U1 蓋裝升級（12/23 起）：先裝公開舊版、開過一次、留使用者資料記號，再直接裝新版蓋上去 → 版本對、開得起來、使用者資料還在
+#  F1 全新安裝（12/23 起）：用解除安裝程式移除乾淨、清掉使用者資料，再裝新版 → 裝得起來、開得起來
 #  P0～P6 保護罩（12/22 起）：正式版開得起來；拿攻擊者會用的招（當 Node 跑、NODE_OPTIONS 塞程式、--inspect、
 #     --remote-debugging-port、改 app.asar、旁邊放 app 資料夾）試，看注入的程式會不會被執行（留下記號檔＝被執行＝不及格）。
 # 修之後的正式版關了偵錯開關，所以正式版一律不帶偵錯參數：看視窗、拍視窗、讀狀態檔；要注入才測得到的 S1、S2 用測試版
@@ -210,6 +212,28 @@ function ProtectScenario($side, $setup, $v) {
   KillAll; Remove-Item $a -Recurse -Force -ErrorAction SilentlyContinue; Remove-Item $mark -Force -ErrorAction SilentlyContinue
 }
 
+function InstallScenario($side, $oldSetup, $old, $setup, $v) {
+  $ud = Join-Path $env:APPDATA '選品小幫手'
+  # U1 蓋裝升級：先裝公開舊版、開一次，放一個使用者資料記號，再直接裝新版蓋上去
+  $d0 = Install $oldSetup $old
+  $p = Launch $d0 "$side-u1-old" $false; KillAll
+  New-Item -ItemType Directory -Force $ud | Out-Null; $keep = Join-Path $ud 'u1-keep.txt'; Set-Content $keep 'keep' -Encoding UTF8
+  $dir = Install $setup $v; $got = Ver $dir
+  $p = Launch $dir "$side-u1" $false; $p.Refresh(); $title = $p.MainWindowTitle; $alive = -not $p.HasExited
+  Result $side "U1 蓋裝升級：公開 $old 直接裝 $v 蓋上去，版本對、開得起來、使用者資料還在" (($got -eq $v) -and $alive -and ($title -match [regex]::Escape("v$v")) -and (Test-Path $keep)) "版本：$got；視窗標題：$title；程式還開著：$alive；使用者資料記號還在：$(Test-Path $keep)"
+  KillAll; Remove-Item $keep -Force -ErrorAction SilentlyContinue
+  # F1 全新安裝：用解除安裝程式移除、清掉使用者資料，再裝新版
+  $un = if ($dir) { Get-ChildItem $dir -Filter 'Uninstall*.exe' -ErrorAction SilentlyContinue | Select-Object -First 1 }
+  if ($un) { Start-Process -FilePath $un.FullName -ArgumentList '/S' -Wait | Out-Null }
+  $gone = $false; for ($i = 0; $i -lt 45; $i++) { if (-not (AppDir)) { $gone = $true; break }; Start-Sleep 2 }
+  Remove-Item $ud -Recurse -Force -ErrorAction SilentlyContinue
+  Log "[$side] F1 解除安裝：$(if ($un) { $un.Name } else { '找不到解除安裝程式' })；移除乾淨：$gone"
+  $dir = Install $setup $v; $got = Ver $dir
+  $p = Launch $dir "$side-f1" $false; $p.Refresh(); $title = $p.MainWindowTitle; $alive = -not $p.HasExited
+  Result $side "F1 全新安裝（先移除乾淨、沒有舊資料）：裝得起來、開得起來" ($gone -and ($got -eq $v) -and $alive -and ($title -match [regex]::Escape("v$v"))) "先移除乾淨：$gone；版本：$got；視窗標題：$title；程式還開著：$alive"
+  KillAll
+}
+
 # ===== 修之前（公開版）=====
 QuitScenarios 'before' (Resolve-Path "dl\xuanpin-helper-setup-$Before.exe").Path $Before
 UpdateScenario 'before' (Resolve-Path "dl\xuanpin-helper-setup-$BeforeUpd.exe").Path $BeforeUpd $Before { param($d) }
@@ -232,6 +256,8 @@ if ($AfterSetup) {
   } $false
   Stop-Process -Id $feed.Id -Force -ErrorAction SilentlyContinue
   HangScenario 'after' $AfterSetup $AfterVersion $false
+  # 蓋裝升級（從公開舊版）＋全新安裝，放最後，不影響前面的格子
+  InstallScenario 'after' (Resolve-Path "dl\xuanpin-helper-setup-$Before.exe").Path $Before $AfterSetup $AfterVersion
 }
 
 $lines = @('# Windows「結束程式會不會卡住」真機實測', '', "修之前＝公開 $Before（更新測試：$BeforeUpd→$Before）；修之後＝$AfterVersion（更新測試：$AfterVersion→$FeedVersion，本機更新來源）。", '')
