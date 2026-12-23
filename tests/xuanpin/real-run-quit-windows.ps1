@@ -227,7 +227,7 @@ function InstallScenario($side, $oldSetup, $old, $setup, $v) {
     $dir = Install $setup $v; $got = Ver $dir
     $p = Launch $dir "$side-u1" $false; $title = ''; $alive = $false
     if ($p) { $p.Refresh(); $title = $p.MainWindowTitle; $alive = -not $p.HasExited }
-    $kept = (Test-Path $keep) -and ((Get-Content $keep -Raw -ErrorAction SilentlyContinue).Trim() -eq $token)
+    $kept = (Test-Path $keep) -and ("$(Get-Content $keep -Raw -ErrorAction SilentlyContinue)".Trim() -eq $token)
     Result $side "U1 蓋裝升級：公開 $old 直接裝 $v 蓋上去，版本對、開得起來、使用者資料還在" (($got -eq $v) -and $alive -and ($title -match $vre) -and $kept) "舊版 $old 先裝好也開得起來；升級後版本：$got；視窗標題：$title；程式還開著：$alive；使用者資料記號還在且內容一樣：$kept"
     KillAll; Remove-Item $keep -Force -ErrorAction SilentlyContinue
   }
