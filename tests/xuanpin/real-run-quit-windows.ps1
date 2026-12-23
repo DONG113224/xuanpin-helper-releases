@@ -223,11 +223,12 @@ function InstallScenario($side, $oldSetup, $old, $setup, $v) {
   if (-not $old_ok) {
     Result $side "U1 蓋裝升級：公開 $old 直接裝 $v 蓋上去，版本對、開得起來、使用者資料還在" $false "前置沒成立：舊版 $old 沒裝好或開不起來（裝到的版本：$got0）"
   } else {
-    New-Item -ItemType Directory -Force $ud | Out-Null; $keep = Join-Path $ud 'u1-keep.txt'; Set-Content $keep 'keep' -Encoding UTF8
+    New-Item -ItemType Directory -Force $ud | Out-Null; $keep = Join-Path $ud 'u1-keep.txt'; $token = [guid]::NewGuid().ToString('N'); Set-Content $keep $token -Encoding UTF8
     $dir = Install $setup $v; $got = Ver $dir
     $p = Launch $dir "$side-u1" $false; $title = ''; $alive = $false
     if ($p) { $p.Refresh(); $title = $p.MainWindowTitle; $alive = -not $p.HasExited }
-    Result $side "U1 蓋裝升級：公開 $old 直接裝 $v 蓋上去，版本對、開得起來、使用者資料還在" (($got -eq $v) -and $alive -and ($title -match $vre) -and (Test-Path $keep)) "舊版 $old 先裝好也開得起來；升級後版本：$got；視窗標題：$title；程式還開著：$alive；使用者資料記號還在：$(Test-Path $keep)"
+    $kept = (Test-Path $keep) -and ((Get-Content $keep -Raw -ErrorAction SilentlyContinue).Trim() -eq $token)
+    Result $side "U1 蓋裝升級：公開 $old 直接裝 $v 蓋上去，版本對、開得起來、使用者資料還在" (($got -eq $v) -and $alive -and ($title -match $vre) -and $kept) "舊版 $old 先裝好也開得起來；升級後版本：$got；視窗標題：$title；程式還開著：$alive；使用者資料記號還在且內容一樣：$kept"
     KillAll; Remove-Item $keep -Force -ErrorAction SilentlyContinue
   }
   # F1 全新安裝：用解除安裝程式移除、清掉使用者資料，確認都乾淨了才裝新版
@@ -235,7 +236,7 @@ function InstallScenario($side, $oldSetup, $old, $setup, $v) {
   $un = if ($cur) { Get-ChildItem $cur -Filter 'Uninstall*.exe' -ErrorAction SilentlyContinue | Select-Object -First 1 }
   $code = $null
   if ($un) { $up = Start-Process -FilePath $un.FullName -ArgumentList '/S' -Wait -PassThru; $code = $up.ExitCode }
-  $gone = $false; for ($i = 0; $i -lt 45; $i++) { if (-not (AppDir)) { $gone = $true; break }; Start-Sleep 2 }
+  $gone = $false; for ($i = 0; $i -lt 45; $i++) { if ((-not (AppDir)) -and $cur -and (-not (Test-Path -LiteralPath $cur))) { $gone = $true; break }; Start-Sleep 2 }
   Remove-Item $ud -Recurse -Force -ErrorAction SilentlyContinue; $udGone = -not (Test-Path $ud)
   $clean = [bool]$un -and ($code -eq 0) -and $gone -and $udGone
   Log "[$side] F1 解除安裝：$(if ($un) { $un.Name } else { '找不到解除安裝程式' })；結束代碼：$code；程式資料夾移除：$gone；使用者資料夾清掉：$udGone"
