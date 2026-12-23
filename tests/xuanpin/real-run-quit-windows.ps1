@@ -214,23 +214,39 @@ function ProtectScenario($side, $setup, $v) {
 
 function InstallScenario($side, $oldSetup, $old, $setup, $v) {
   $ud = Join-Path $env:APPDATA '選品小幫手'
-  # U1 蓋裝升級：先裝公開舊版、開一次，放一個使用者資料記號，再直接裝新版蓋上去
-  $d0 = Install $oldSetup $old
-  $p = Launch $d0 "$side-u1-old" $false; KillAll
-  New-Item -ItemType Directory -Force $ud | Out-Null; $keep = Join-Path $ud 'u1-keep.txt'; Set-Content $keep 'keep' -Encoding UTF8
-  $dir = Install $setup $v; $got = Ver $dir
-  $p = Launch $dir "$side-u1" $false; $p.Refresh(); $title = $p.MainWindowTitle; $alive = -not $p.HasExited
-  Result $side "U1 蓋裝升級：公開 $old 直接裝 $v 蓋上去，版本對、開得起來、使用者資料還在" (($got -eq $v) -and $alive -and ($title -match [regex]::Escape("v$v")) -and (Test-Path $keep)) "版本：$got；視窗標題：$title；程式還開著：$alive；使用者資料記號還在：$(Test-Path $keep)"
-  KillAll; Remove-Item $keep -Force -ErrorAction SilentlyContinue
-  # F1 全新安裝：用解除安裝程式移除、清掉使用者資料，再裝新版
-  $un = if ($dir) { Get-ChildItem $dir -Filter 'Uninstall*.exe' -ErrorAction SilentlyContinue | Select-Object -First 1 }
-  if ($un) { Start-Process -FilePath $un.FullName -ArgumentList '/S' -Wait | Out-Null }
+  $vre = [regex]::Escape("v$v") + '(?![0-9.])'
+  # U1 蓋裝升級：先裝公開舊版、確認版本對而且開得起來，放一個使用者資料記號，再直接裝新版蓋上去
+  $d0 = Install $oldSetup $old; $got0 = Ver $d0
+  $p0 = Launch $d0 "$side-u1-old" $false; $old_ok = $false
+  if ($p0) { $p0.Refresh(); $old_ok = ($got0 -eq $old) -and (-not $p0.HasExited) -and ($p0.MainWindowTitle -match ([regex]::Escape("v$old") + '(?![0-9.])')) }
+  KillAll
+  if (-not $old_ok) {
+    Result $side "U1 蓋裝升級：公開 $old 直接裝 $v 蓋上去，版本對、開得起來、使用者資料還在" $false "前置沒成立：舊版 $old 沒裝好或開不起來（裝到的版本：$got0）"
+  } else {
+    New-Item -ItemType Directory -Force $ud | Out-Null; $keep = Join-Path $ud 'u1-keep.txt'; Set-Content $keep 'keep' -Encoding UTF8
+    $dir = Install $setup $v; $got = Ver $dir
+    $p = Launch $dir "$side-u1" $false; $title = ''; $alive = $false
+    if ($p) { $p.Refresh(); $title = $p.MainWindowTitle; $alive = -not $p.HasExited }
+    Result $side "U1 蓋裝升級：公開 $old 直接裝 $v 蓋上去，版本對、開得起來、使用者資料還在" (($got -eq $v) -and $alive -and ($title -match $vre) -and (Test-Path $keep)) "舊版 $old 先裝好也開得起來；升級後版本：$got；視窗標題：$title；程式還開著：$alive；使用者資料記號還在：$(Test-Path $keep)"
+    KillAll; Remove-Item $keep -Force -ErrorAction SilentlyContinue
+  }
+  # F1 全新安裝：用解除安裝程式移除、清掉使用者資料，確認都乾淨了才裝新版
+  $cur = AppDir
+  $un = if ($cur) { Get-ChildItem $cur -Filter 'Uninstall*.exe' -ErrorAction SilentlyContinue | Select-Object -First 1 }
+  $code = $null
+  if ($un) { $up = Start-Process -FilePath $un.FullName -ArgumentList '/S' -Wait -PassThru; $code = $up.ExitCode }
   $gone = $false; for ($i = 0; $i -lt 45; $i++) { if (-not (AppDir)) { $gone = $true; break }; Start-Sleep 2 }
-  Remove-Item $ud -Recurse -Force -ErrorAction SilentlyContinue
-  Log "[$side] F1 解除安裝：$(if ($un) { $un.Name } else { '找不到解除安裝程式' })；移除乾淨：$gone"
+  Remove-Item $ud -Recurse -Force -ErrorAction SilentlyContinue; $udGone = -not (Test-Path $ud)
+  $clean = [bool]$un -and ($code -eq 0) -and $gone -and $udGone
+  Log "[$side] F1 解除安裝：$(if ($un) { $un.Name } else { '找不到解除安裝程式' })；結束代碼：$code；程式資料夾移除：$gone；使用者資料夾清掉：$udGone"
+  if (-not $clean) {
+    Result $side "F1 全新安裝（先移除乾淨、沒有舊資料）：裝得起來、開得起來" $false "前置沒成立：沒移除乾淨（解除安裝程式：$([bool]$un)、結束代碼：$code、程式資料夾移除：$gone、使用者資料夾清掉：$udGone）"
+    return
+  }
   $dir = Install $setup $v; $got = Ver $dir
-  $p = Launch $dir "$side-f1" $false; $p.Refresh(); $title = $p.MainWindowTitle; $alive = -not $p.HasExited
-  Result $side "F1 全新安裝（先移除乾淨、沒有舊資料）：裝得起來、開得起來" ($gone -and ($got -eq $v) -and $alive -and ($title -match [regex]::Escape("v$v"))) "先移除乾淨：$gone；版本：$got；視窗標題：$title；程式還開著：$alive"
+  $p = Launch $dir "$side-f1" $false; $title = ''; $alive = $false
+  if ($p) { $p.Refresh(); $title = $p.MainWindowTitle; $alive = -not $p.HasExited }
+  Result $side "F1 全新安裝（先移除乾淨、沒有舊資料）：裝得起來、開得起來" (($got -eq $v) -and $alive -and ($title -match $vre)) "先移除乾淨（結束代碼 $code）；版本：$got；視窗標題：$title；程式還開著：$alive"
   KillAll
 }
 
@@ -257,7 +273,7 @@ if ($AfterSetup) {
   Stop-Process -Id $feed.Id -Force -ErrorAction SilentlyContinue
   HangScenario 'after' $AfterSetup $AfterVersion $false
   # 蓋裝升級（從公開舊版）＋全新安裝，放最後，不影響前面的格子
-  InstallScenario 'after' (Resolve-Path "dl\xuanpin-helper-setup-$Before.exe").Path $Before $AfterSetup $AfterVersion
+  try { InstallScenario 'after' (Resolve-Path "dl\xuanpin-helper-setup-$Before.exe").Path $Before $AfterSetup $AfterVersion } catch { Result 'after' 'U1／F1 蓋裝升級與全新安裝' $false "中途出錯：$($_.Exception.Message)"; KillAll }
 }
 
 $lines = @('# Windows「結束程式會不會卡住」真機實測', '', "修之前＝公開 $Before（更新測試：$BeforeUpd→$Before）；修之後＝$AfterVersion（更新測試：$AfterVersion→$FeedVersion，本機更新來源）。", '')
