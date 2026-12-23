@@ -216,7 +216,9 @@ function ProtectScenario($side, $setup, $v) {
 # 直接跑解除安裝程式 /S 不一定等於學員實際的做法，所以兩種都記、F1 用跟 Windows 一樣的那種。
 function UninstallInfo { foreach ($k in 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*') { Get-ItemProperty $k -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -match '選品小幫手' } } }
 function Leftover($d) { if (-not $d -or -not (Test-Path -LiteralPath $d)) { return '資料夾已經不在' }; $f = @(Get-ChildItem -LiteralPath $d -Recurse -Force -ErrorAction SilentlyContinue); "資料夾還在，剩 $($f.Count) 個：" + (($f | Select-Object -First 15 | ForEach-Object { $_.FullName.Substring($d.Length) }) -join '、') }
-function WaitGone($d, $sec) { for ($i = 0; $i -lt $sec / 3; $i++) { if (-not (Test-Path -LiteralPath $d)) { return $i * 3 }; Start-Sleep 3 }; return $null }
+# 「清掉」＝資料夾不在，或只剩空資料夾（12/23 雲端對照：公開 1.0.17 與 1.0.19 用兩種方式解除安裝，檔案、登錄都清光，只留空資料夾，是 NSIS 解除安裝一向的樣子）
+function DirEmptyOrGone($d) { (-not (Test-Path -LiteralPath $d)) -or (@(Get-ChildItem -LiteralPath $d -Recurse -Force -ErrorAction SilentlyContinue).Count -eq 0) }
+function WaitGone($d, $sec) { for ($i = 0; $i -lt $sec / 3; $i++) { if (DirEmptyOrGone $d) { return $i * 3 }; Start-Sleep 3 }; return $null }
 function UninstallCmd($dir, $how) {
   if ($how -eq 'plain') { $u = Get-ChildItem $dir -Filter 'Uninstall*.exe' -ErrorAction SilentlyContinue | Select-Object -First 1; if ($u) { return @($u.FullName, '/S') }; return $null }
   $info = UninstallInfo | Select-Object -First 1
@@ -232,7 +234,7 @@ function RunUninstall($dir, $how) {
   $up = if ($c[1]) { Start-Process -FilePath $c[0] -ArgumentList $c[1] -Wait -PassThru } else { Start-Process -FilePath $c[0] -Wait -PassThru }
   $procs = (Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^(Un_|Au_)|選品' } | ForEach-Object { $_.Name }) -join '、'
   $gone = WaitGone $dir 120
-  [pscustomobject]@{ ok = ($null -ne $gone); code = $up.ExitCode; cmd = "$([IO.Path]::GetFileName($c[0])) $($c[1])"; sec = $(if ($null -ne $gone) { [math]::Round($sw.Elapsed.TotalSeconds) } else { $null }); procs = $procs }
+  [pscustomobject]@{ ok = ($null -ne $gone) -and (-not (UninstallInfo)); code = $up.ExitCode; cmd = "$([IO.Path]::GetFileName($c[0])) $($c[1])"; sec = $(if ($null -ne $gone) { [math]::Round($sw.Elapsed.TotalSeconds) } else { $null }); procs = $procs }
 }
 function UninstallDiag($side, $setup, $v, $how) {
   $label = if ($how -eq 'plain') { '直接跑解除安裝程式 /S（上次 F1 的做法）' } else { '照 Windows「解除安裝」記的指令＋安靜模式' }
@@ -244,7 +246,7 @@ function UninstallDiag($side, $setup, $v, $how) {
   $r = RunUninstall $dir $how
   $left = Leftover $dir
   Log "[$side] $v $label：指令「$($r.cmd)」結束代碼 $($r.code)；當下還在跑的相關程式：$($r.procs)；$left；登錄還在：$([bool](UninstallInfo))"
-  Result $side "D 解除安裝 $v：$label，資料夾清掉" $r.ok "指令「$($r.cmd)」結束代碼 $($r.code)；$(if ($r.ok) { "$($r.sec) 秒內清掉" } else { $left })"
+  Result $side "D 解除安裝 $v：$label，檔案和登錄清掉（只剩空資料夾也算）" $r.ok "指令「$($r.cmd)」結束代碼 $($r.code)；$(if ($r.ok) { "$($r.sec) 秒內清掉" } else { $left })"
   # 清場（不算進判定）：手動刪掉殘留和登錄，讓下一步從乾淨開始
   KillAll; Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
   UninstallInfo | ForEach-Object { Remove-Item -LiteralPath $_.PSPath -Force -ErrorAction SilentlyContinue }
@@ -274,7 +276,7 @@ function InstallScenario($side, $oldSetup, $old, $setup, $v) {
   $r = if ($cur) { RunUninstall $cur 'reg' } else { $null }
   if ($r -and -not $r.code -and $r.cmd -eq '找不到解除安裝指令') { $r = RunUninstall $cur 'plain' }
   $code = if ($r) { $r.code } else { $null }
-  $gone = [bool]$r -and $r.ok -and (-not (AppDir))
+  $gone = [bool]$r -and $r.ok -and (-not (AppDir)) -and (-not (UninstallInfo))
   Remove-Item $ud -Recurse -Force -ErrorAction SilentlyContinue; $udGone = -not (Test-Path $ud)
   $clean = $gone -and ($code -eq 0) -and $udGone
   Log "[$side] F1 解除安裝：指令「$(if ($r) { $r.cmd } else { '找不到安裝位置' })」；結束代碼：$code；程式資料夾移除：$gone；$(Leftover $cur)；使用者資料夾清掉：$udGone"
