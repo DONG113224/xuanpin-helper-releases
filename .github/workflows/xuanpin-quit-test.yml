@@ -25,6 +25,9 @@ on:
       before_update_from:
         description: 修之前的更新測試從哪一版升上去
         default: '1.0.16'
+      only:
+        description: 只跑一部分（install＝只查安裝／解除安裝＋蓋裝升級＋全新安裝；空白＝全部）
+        default: ''
 # 草稿 release 只有「可寫入」的權限看得到（唯讀看不到草稿），所以 contents 給 write；其他一律不給。
 permissions:
   contents: write
@@ -67,7 +70,8 @@ jobs:
           BEFORE_UPD: ${{ inputs.before_update_from }}
           AFTER_VERSION: ${{ inputs.after_version }}
           FEED_VERSION: ${{ inputs.feed_version }}
-        run: ./tests/xuanpin/real-run-quit-windows.ps1 -ReleaseRepo $env:GITHUB_REPOSITORY -Before $env:BEFORE -BeforeUpd $env:BEFORE_UPD -AfterVersion $env:AFTER_VERSION -FeedVersion $env:FEED_VERSION -AfterSetup (Resolve-Path "dl-after/xuanpin-helper-setup-$env:AFTER_VERSION.exe").Path -AfterTestSetup $(if (Test-Path "dl-test/xuanpin-helper-setup-$env:AFTER_VERSION-test.exe") { (Resolve-Path "dl-test/xuanpin-helper-setup-$env:AFTER_VERSION-test.exe").Path } else { '' }) -FeedDir (Resolve-Path feed).Path -Out quit-out
+          ONLY: ${{ inputs.only }}
+        run: ./tests/xuanpin/real-run-quit-windows.ps1 -ReleaseRepo $env:GITHUB_REPOSITORY -Before $env:BEFORE -BeforeUpd $env:BEFORE_UPD -AfterVersion $env:AFTER_VERSION -FeedVersion $env:FEED_VERSION -AfterSetup (Resolve-Path "dl-after/xuanpin-helper-setup-$env:AFTER_VERSION.exe").Path -AfterTestSetup $(if (Test-Path "dl-test/xuanpin-helper-setup-$env:AFTER_VERSION-test.exe") { (Resolve-Path "dl-test/xuanpin-helper-setup-$env:AFTER_VERSION-test.exe").Path } else { '' }) -FeedDir (Resolve-Path feed).Path -Out quit-out -Only $env:ONLY
       - uses: actions/upload-artifact@v4
         if: always()
         with:

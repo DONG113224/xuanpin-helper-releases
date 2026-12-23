@@ -14,7 +14,7 @@
 #     --remote-debugging-port、改 app.asar、旁邊放 app 資料夾）試，看注入的程式會不會被執行（留下記號檔＝被執行＝不及格）。
 # 修之後的正式版關了偵錯開關，所以正式版一律不帶偵錯參數：看視窗、拍視窗、讀狀態檔；要注入才測得到的 S1、S2 用測試版
 # （同一份程式、只是不扳開關，-AfterTestSetup 給，只放測試用草稿，不發給學員）。修之前的公開舊版照舊用偵錯口。
-param([string]$ReleaseRepo = 'DONG113224/xuanpin-helper-releases', [string]$Before = '1.0.17', [string]$BeforeUpd = '1.0.16', [string]$AfterSetup, [string]$AfterTestSetup, [string]$FeedDir, [string]$AfterVersion = '1.0.90', [string]$FeedVersion = '1.0.91', [int]$HangSeconds = 90, [int]$HangWait = 780, [string]$Out = 'quit-out')
+param([string]$ReleaseRepo = 'DONG113224/xuanpin-helper-releases', [string]$Before = '1.0.17', [string]$BeforeUpd = '1.0.16', [string]$AfterSetup, [string]$AfterTestSetup, [string]$FeedDir, [string]$AfterVersion = '1.0.90', [string]$FeedVersion = '1.0.91', [int]$HangSeconds = 90, [int]$HangWait = 780, [string]$Out = 'quit-out', [string]$Only = '')
 $ErrorActionPreference = 'Continue'
 New-Item -ItemType Directory -Force $Out | Out-Null; $Out = (Resolve-Path $Out).Path
 $results = New-Object System.Collections.ArrayList
@@ -212,6 +212,44 @@ function ProtectScenario($side, $setup, $v) {
   KillAll; Remove-Item $a -Recurse -Force -ErrorAction SilentlyContinue; Remove-Item $mark -Force -ErrorAction SilentlyContinue
 }
 
+# 解除安裝相關（12/23 起）：Windows「設定→應用程式→解除安裝」用的是登錄裡記的指令（electron-builder 會帶 /currentuser 之類的參數），
+# 直接跑解除安裝程式 /S 不一定等於學員實際的做法，所以兩種都記、F1 用跟 Windows 一樣的那種。
+function UninstallInfo { foreach ($k in 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*') { Get-ItemProperty $k -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -match '選品小幫手' } } }
+function Leftover($d) { if (-not $d -or -not (Test-Path -LiteralPath $d)) { return '資料夾已經不在' }; $f = @(Get-ChildItem -LiteralPath $d -Recurse -Force -ErrorAction SilentlyContinue); "資料夾還在，剩 $($f.Count) 個：" + (($f | Select-Object -First 15 | ForEach-Object { $_.FullName.Substring($d.Length) }) -join '、') }
+function WaitGone($d, $sec) { for ($i = 0; $i -lt $sec / 3; $i++) { if (-not (Test-Path -LiteralPath $d)) { return $i * 3 }; Start-Sleep 3 }; return $null }
+function UninstallCmd($dir, $how) {
+  if ($how -eq 'plain') { $u = Get-ChildItem $dir -Filter 'Uninstall*.exe' -ErrorAction SilentlyContinue | Select-Object -First 1; if ($u) { return @($u.FullName, '/S') }; return $null }
+  $info = UninstallInfo | Select-Object -First 1
+  if (-not $info) { return $null }
+  $cmd = if ($info.QuietUninstallString) { [string]$info.QuietUninstallString } else { "$($info.UninstallString) /S" }
+  if ($cmd -match '^\s*"([^"]+)"\s*(.*)$') { return @($Matches[1], $Matches[2].Trim()) }
+  return $null
+}
+function RunUninstall($dir, $how) {
+  $c = UninstallCmd $dir $how
+  if (-not $c) { return [pscustomobject]@{ ok = $false; code = $null; cmd = '找不到解除安裝指令'; sec = $null; procs = '' } }
+  $sw = [Diagnostics.Stopwatch]::StartNew()
+  $up = if ($c[1]) { Start-Process -FilePath $c[0] -ArgumentList $c[1] -Wait -PassThru } else { Start-Process -FilePath $c[0] -Wait -PassThru }
+  $procs = (Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^(Un_|Au_)|選品' } | ForEach-Object { $_.Name }) -join '、'
+  $gone = WaitGone $dir 120
+  [pscustomobject]@{ ok = ($null -ne $gone); code = $up.ExitCode; cmd = "$([IO.Path]::GetFileName($c[0])) $($c[1])"; sec = $(if ($null -ne $gone) { [math]::Round($sw.Elapsed.TotalSeconds) } else { $null }); procs = $procs }
+}
+function UninstallDiag($side, $setup, $v, $how) {
+  $label = if ($how -eq 'plain') { '直接跑解除安裝程式 /S（上次 F1 的做法）' } else { '照 Windows「解除安裝」記的指令＋安靜模式' }
+  $dir = Install $setup $v
+  if (-not $dir) { Result $side "D 解除安裝 $v：$label" $false '前置沒成立：沒裝好'; return }
+  $p = Launch $dir "$side-d-$how-$v" $false; KillAll
+  $info = UninstallInfo | Select-Object -First 1
+  Log "[$side] $v 登錄的解除安裝指令：$($info.UninstallString)；安靜版：$($info.QuietUninstallString)；安裝位置：$($info.InstallLocation)"
+  $r = RunUninstall $dir $how
+  $left = Leftover $dir
+  Log "[$side] $v $label：指令「$($r.cmd)」結束代碼 $($r.code)；當下還在跑的相關程式：$($r.procs)；$left；登錄還在：$([bool](UninstallInfo))"
+  Result $side "D 解除安裝 $v：$label，資料夾清掉" $r.ok "指令「$($r.cmd)」結束代碼 $($r.code)；$(if ($r.ok) { "$($r.sec) 秒內清掉" } else { $left })"
+  # 清場（不算進判定）：手動刪掉殘留和登錄，讓下一步從乾淨開始
+  KillAll; Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
+  UninstallInfo | ForEach-Object { Remove-Item -LiteralPath $_.PSPath -Force -ErrorAction SilentlyContinue }
+}
+
 function InstallScenario($side, $oldSetup, $old, $setup, $v) {
   $ud = Join-Path $env:APPDATA '選品小幫手'
   $vre = [regex]::Escape("v$v") + '(?![0-9.])'
@@ -231,17 +269,17 @@ function InstallScenario($side, $oldSetup, $old, $setup, $v) {
     Result $side "U1 蓋裝升級：公開 $old 直接裝 $v 蓋上去，版本對、開得起來、使用者資料還在" (($got -eq $v) -and $alive -and ($title -match $vre) -and $kept) "舊版 $old 先裝好也開得起來；升級後版本：$got；視窗標題：$title；程式還開著：$alive；使用者資料記號還在且內容一樣：$kept"
     KillAll; Remove-Item $keep -Force -ErrorAction SilentlyContinue
   }
-  # F1 全新安裝：用解除安裝程式移除、清掉使用者資料，確認都乾淨了才裝新版
+  # F1 全新安裝：照 Windows「解除安裝」記的指令移除（找不到才直接跑解除安裝程式）、清掉使用者資料，確認都乾淨了才裝新版
   $cur = AppDir
-  $un = if ($cur) { Get-ChildItem $cur -Filter 'Uninstall*.exe' -ErrorAction SilentlyContinue | Select-Object -First 1 }
-  $code = $null
-  if ($un) { $up = Start-Process -FilePath $un.FullName -ArgumentList '/S' -Wait -PassThru; $code = $up.ExitCode }
-  $gone = $false; for ($i = 0; $i -lt 45; $i++) { if ((-not (AppDir)) -and $cur -and (-not (Test-Path -LiteralPath $cur))) { $gone = $true; break }; Start-Sleep 2 }
+  $r = if ($cur) { RunUninstall $cur 'reg' } else { $null }
+  if ($r -and -not $r.code -and $r.cmd -eq '找不到解除安裝指令') { $r = RunUninstall $cur 'plain' }
+  $code = if ($r) { $r.code } else { $null }
+  $gone = [bool]$r -and $r.ok -and (-not (AppDir))
   Remove-Item $ud -Recurse -Force -ErrorAction SilentlyContinue; $udGone = -not (Test-Path $ud)
-  $clean = [bool]$un -and ($code -eq 0) -and $gone -and $udGone
-  Log "[$side] F1 解除安裝：$(if ($un) { $un.Name } else { '找不到解除安裝程式' })；結束代碼：$code；程式資料夾移除：$gone；使用者資料夾清掉：$udGone"
+  $clean = $gone -and ($code -eq 0) -and $udGone
+  Log "[$side] F1 解除安裝：指令「$(if ($r) { $r.cmd } else { '找不到安裝位置' })」；結束代碼：$code；程式資料夾移除：$gone；$(Leftover $cur)；使用者資料夾清掉：$udGone"
   if (-not $clean) {
-    Result $side "F1 全新安裝（先移除乾淨、沒有舊資料）：裝得起來、開得起來" $false "前置沒成立：沒移除乾淨（解除安裝程式：$([bool]$un)、結束代碼：$code、程式資料夾移除：$gone、使用者資料夾清掉：$udGone）"
+    Result $side "F1 全新安裝（先移除乾淨、沒有舊資料）：裝得起來、開得起來" $false "前置沒成立：沒移除乾淨（結束代碼：$code、程式資料夾移除：$gone、使用者資料夾清掉：$udGone；$(Leftover $cur)）"
     return
   }
   $dir = Install $setup $v; $got = Ver $dir
@@ -249,6 +287,22 @@ function InstallScenario($side, $oldSetup, $old, $setup, $v) {
   if ($p) { $p.Refresh(); $title = $p.MainWindowTitle; $alive = -not $p.HasExited }
   Result $side "F1 全新安裝（先移除乾淨、沒有舊資料）：裝得起來、開得起來" (($got -eq $v) -and $alive -and ($title -match $vre)) "先移除乾淨（結束代碼 $code）；版本：$got；視窗標題：$title；程式還開著：$alive"
   KillAll
+}
+
+# ===== 只查安裝／解除安裝（-Only install）：公開舊版與新版各用兩種方式解除安裝做對照，再跑 U1、F1 =====
+if ($Only -eq 'install') {
+  $oldSetup = (Resolve-Path "dl\xuanpin-helper-setup-$Before.exe").Path
+  foreach ($how in 'plain', 'reg') { UninstallDiag 'before' $oldSetup $Before $how }
+  if ($AfterSetup) {
+    foreach ($how in 'plain', 'reg') { UninstallDiag 'after' $AfterSetup $AfterVersion $how }
+    try { InstallScenario 'after' $oldSetup $Before $AfterSetup $AfterVersion } catch { Result 'after' 'U1／F1 蓋裝升級與全新安裝' $false "中途出錯：$($_.Exception.Message)"; KillAll }
+  }
+  $lines = @('# Windows 安裝／解除安裝對照（只跑這一段）', '', "舊版＝公開 $Before；新版＝$AfterVersion。D 格是對照用：plain＝直接跑解除安裝程式 /S，reg＝照 Windows「解除安裝」記的指令。", '')
+  foreach ($side in 'before', 'after') { $lines += "## $(if ($side -eq 'before') { '公開舊版' } else { '新版' })"; foreach ($x in $results | Where-Object side -eq $side) { $lines += ("- {0} **{1}**：{2}" -f ($(if ($x.ok) { '✅' } else { '❌' }), $x.name, $x.detail)) }; $lines += '' }
+  Set-Content -Path (Join-Path $Out 'summary.md') -Value $lines -Encoding UTF8
+  $results | ConvertTo-Json | Set-Content (Join-Path $Out 'results.json') -Encoding UTF8
+  $bad = @($results | Where-Object { $_.side -eq 'after' -and $_.name -match '^(U1|F1)' -and -not $_.ok })
+  if ($bad.Count) { Log "U1／F1 還有 $($bad.Count) 項不及格"; exit 1 } else { Log 'U1、F1 都及格'; exit 0 }
 }
 
 # ===== 修之前（公開版）=====
